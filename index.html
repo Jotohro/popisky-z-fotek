@@ -163,7 +163,13 @@ const AGENCY_RES=[
   ['Bloomberg', /\s*\(?(?:Photographer:[^\n]*)?\bBloomberg\b[^\n]*$/],
   ['Anadolu', /\s*\(?(?:Photo by [^()]*\/\s*)?Anadolu(?: Agency| via Getty Images)?\)?\s*\.?\s*$/i],
   ['Profimedia', /\s*\(?(?:Foto:\s*)?Profimedia[^\n]*$/i],
+  ['AP',      /\s*\bvia AP\b\)?\s*\.?\s*$/i],
+  ['AFP',     /\s*\bvia AFP\b[^\n]*$/i],
+  ['EPA',     /\s*\bvia EPA\b[^\n]*$/i],
+  ['Getty Images', /\s*\bvia Getty Images\b\)?\s*\.?\s*$/i],
 ];
+// jméno fotografa / pool za koncem poslední věty: "… 2026. Hendrik Schmidt/Pool"
+const PHOTOGRAPHER_RE=/(?<=[.!?"”])\s+\(?(?:\p{Lu}[\p{L}'’.\-]*\s+){0,4}\p{Lu}[\p{L}'’.\-]*\s*\/\s*[\p{L}\p{N} .&\-]{2,40}?\)?\s*$/u;
 const AGENCY_FROM_META=[['reuters','Reuters'],['associated press','AP'],['ap','AP'],['afp','AFP'],['epa','EPA'],['čtk','ČTK'],['ctk','ČTK'],['getty','Getty Images'],['bloomberg','Bloomberg'],['anadolu','Anadolu'],['profimedia','Profimedia']];
 function stripAgency(t, metaCredit){
   let agency='', body=t;
@@ -171,6 +177,8 @@ function stripAgency(t, metaCredit){
     const m=body.match(re);
     if(m && m.index>=10){ agency=name; body=body.slice(0,m.index).replace(/[\s\-–—]+$/,'').trim(); break; }
   }
+  const p=body.match(PHOTOGRAPHER_RE);
+  if(p && p.index>=10) body=body.slice(0,p.index).trim();
   if(!agency && metaCredit){
     const c=metaCredit.toLowerCase();
     const hit=AGENCY_FROM_META.find(([k])=>new RegExp('(^|[^a-zà-ž])'+k+'([^a-zà-ž]|$)').test(c));
