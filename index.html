@@ -46,9 +46,10 @@
 <main>
   <div id="drop">Přetáhni sem fotky, nebo klikni a vyber je (víc najednou)<input id="file" type="file" accept="image/*" multiple hidden></div>
   <div class="toolbar">
-    <label><input type="checkbox" id="splitCredit" checked> Oddělit kredit (REUTERS/…, AP Photo/…, AFP, EPA) a nepřekládat ho</label>
+    <span class="meta">Kredit agentury (Reuters, AP, AFP, EPA, ČTK, Getty…) se z popisku automaticky odstraní.</span>
     <span class="sp"></span>
-    <button id="copyAll" class="primary" disabled>Kopírovat všechny překlady</button>
+    <button id="download" class="primary" disabled>Stáhnout TXT (EN + CZ)</button>
+    <button id="copyAll" disabled>Kopírovat všechny překlady</button>
     <button id="clear" disabled>Vyčistit</button>
   </div>
   <div id="list"></div>
@@ -60,7 +61,7 @@ const td8 = new TextDecoder('utf-8'), tdL1 = new TextDecoder('latin1');
 
 function readCaption(buf){
   const d = new Uint8Array(buf);
-  const out = {xmp:null, xmpHeadline:null, iptc:null, iptcHeadline:null, exif:null, xpComment:null};
+  const out = {xmp:null, xmpHeadline:null, iptc:null, iptcHeadline:null, credit:null, exif:null, xpComment:null};
   if (d[0]===0xFF && d[1]===0xD8){
     let i=2;
     while (i+4 < d.length && d[i]===0xFF){
@@ -80,7 +81,7 @@ function readCaption(buf){
   }
   const text = out.xmp || out.iptc || out.exif || out.xpComment || '';
   const src = out.xmp?'XMP':out.iptc?'IPTC':out.exif?'EXIF':out.xpComment?'EXIF XPComment':'';
-  return {text:clean(text), src, headline:clean(out.xmpHeadline||out.iptcHeadline||'')};
+  return {text:clean(text), src, headline:clean(out.xmpHeadline||out.iptcHeadline||''), credit:clean(out.credit||'')};
 }
 function startsWith(d,s,str){for(let k=0;k<str.length;k++) if(d[s+k]!==str.charCodeAt(k)) return false; return true;}
 function clean(s){return (s||'').replace(/\0+$/,'').replace(/\r\n?/g,'\n').trim();}
@@ -107,6 +108,7 @@ function parseIptc(d,out){
   for (const [rec,ds,v] of recs){
     if (rec===2&&ds===120) out.iptc=dec(v);
     if (rec===2&&ds===105) out.iptcHeadline=dec(v);
+    if (rec===2&&(ds===110||ds===115)&&!out.credit) out.credit=dec(v);
   }
 }
 function parseExif(d,out){
@@ -136,18 +138,44 @@ function parseXmp(xml,out){
       if(el){ for(const a of el.attributes) if(a.localName==='description'&&a.namespaceURI===DC) out.xmp=a.value; }
     }
     const h=doc.getElementsByTagNameNS(PS,'Headline')[0];
+    for(const n of ['Credit','Source']){ if(out.credit) break;
+      const e=doc.getElementsByTagNameNS(PS,n)[0]; if(e) out.credit=e.textContent;
+      else { const d=[...doc.getElementsByTagName('rdf:Description')].find(x=>x.getAttributeNS(PS,n)); if(d) out.credit=d.getAttributeNS(PS,n); } }
     if(h) out.xmpHeadline=h.textContent;
     else { const el=[...doc.getElementsByTagName('rdf:Description')].find(x=>x.getAttributeNS(PS,'Headline'));
       if(el) out.xmpHeadline=el.getAttributeNS(PS,'Headline'); }
   }catch(e){}
 }
 
-/* ---------- kredit ---------- */
-const CREDIT_RE=/\s*((?:REUTERS|Reuters)\s*\/\s*.+|\(?AP Photo\s*\/.+|(?:Photo by .+)?(?:\/\s*)?AFP(?:\s+via Getty Images)?\.?|EPA(?:-EFE)?\s*\/.+|ČTK\s*\/.+)$/;
-function splitCredit(t){
-  if(!document.getElementById('splitCredit').checked) return {body:t,credit:''};
-  const m=t.match(CREDIT_RE); if(!m||m.index<10) return {body:t,credit:''};
-  return {body:t.slice(0,m.index).trim(), credit:m[1].trim()};
+/* ---------- agentura ---------- */
+// vzory kreditu na konci popisku: [jméno agentury, regex]
+const AGENCY_RES=[
+  ['Reuters', /\s*\(?\bREUTERS\s*\/[^\n]*$/i],
+  ['Reuters', /\s*\(?\bvia REUTERS\b[^\n]*$/i],
+  ['AP',      /\s*\(?\bAP Photo\b[^\n]*$/i],
+  ['AFP',     /\s*\((?:Photo|Photos)\s+by\s+[^()]*AFP[^()]*\)\s*\.?\s*$/i],
+  ['AFP',     /\s*-?\s*(?:[A-ZÀ-Ž][\w.'’-]*\s+){0,4}\/\s*AFP\b[^\n]*$/],
+  ['AFP',     /\s*\bAFP PHOTO\b[^\n]*$/i],
+  ['EPA',     /\s*\bEPA(?:-EFE)?\s*\/[^\n]*$/i],
+  ['ČTK',     /\s*\(?(?:Foto:\s*)?(?<![A-Za-zÀ-ž])ČTK\s*\/[^\n]*$/i],
+  ['Getty Images', /\s*\((?:Photo|Photos)\s+by\s+[^()]*Getty Images[^()]*\)\s*\.?\s*$/i],
+  ['Bloomberg', /\s*\(?(?:Photographer:[^\n]*)?\bBloomberg\b[^\n]*$/],
+  ['Anadolu', /\s*\(?(?:Photo by [^()]*\/\s*)?Anadolu(?: Agency| via Getty Images)?\)?\s*\.?\s*$/i],
+  ['Profimedia', /\s*\(?(?:Foto:\s*)?Profimedia[^\n]*$/i],
+];
+const AGENCY_FROM_META=[['reuters','Reuters'],['associated press','AP'],['ap','AP'],['afp','AFP'],['epa','EPA'],['čtk','ČTK'],['ctk','ČTK'],['getty','Getty Images'],['bloomberg','Bloomberg'],['anadolu','Anadolu'],['profimedia','Profimedia']];
+function stripAgency(t, metaCredit){
+  let agency='', body=t;
+  for(const [name,re] of AGENCY_RES){
+    const m=body.match(re);
+    if(m && m.index>=10){ agency=name; body=body.slice(0,m.index).replace(/[\s\-–—]+$/,'').trim(); break; }
+  }
+  if(!agency && metaCredit){
+    const c=metaCredit.toLowerCase();
+    const hit=AGENCY_FROM_META.find(([k])=>new RegExp('(^|[^a-zà-ž])'+k+'([^a-zà-ž]|$)').test(c));
+    agency=hit?hit[1]:metaCredit;
+  }
+  return {body, agency};
 }
 
 /* ---------- překlad ---------- */
@@ -199,13 +227,14 @@ async function addItem(f){
   const body=el.querySelector('.body');
   const cap=readCaption(await f.arrayBuffer());
   if(!cap.text){ body.innerHTML='<div class="meta err">V metadatech jsem nenašel žádný popisek.</div>'; return; }
-  const {body:main,credit}=splitCredit(cap.text);
-  body.innerHTML=`<div class="meta">Zdroj: <b>${cap.src}</b>${cap.headline?` · Titulek: ${esc(cap.headline)}`:''} · <span class="lang">překládám…</span></div>
-    <p class="orig">${esc(cap.text)}</p>
+  const {body:main,agency}=stripAgency(cap.text, cap.credit);
+  it.name=f.name; it.en=main;
+  body.innerHTML=`<div class="meta">Zdroj: <b>${cap.src}</b>${cap.headline?` · Titulek: ${esc(cap.headline)}`:''} · <span class="lang">překládám…</span>${agency?` · Agentura: <b>${esc(agency)}</b> (odstraněno)`:''}</div>
+    <p class="orig">${esc(main)}</p>
     <textarea placeholder="Překlad"></textarea>
-    <div class="row"><button class="copy">Kopírovat</button>${credit?`<span class="credit">${esc(credit)}</span><label><input type="checkbox" class="withCredit" checked> přidat kredit</label>`:''}<button class="again">Přeložit znovu</button><span class="copied"></span></div>`;
+    <div class="row"><button class="copy">Kopírovat</button><button class="again">Přeložit znovu</button><span class="copied"></span></div>`;
   const ta=body.querySelector('textarea'), langEl=body.querySelector('.lang');
-  it.getText=()=>{ const wc=body.querySelector('.withCredit'); return ta.value.trim()+(credit&&wc&&wc.checked?' '+credit:''); };
+  it.getText=()=>ta.value.trim();
   const run=async()=>{
     langEl.textContent='překládám…'; langEl.classList.remove('err');
     try{ const r=await translate(main); ta.value=r.text; langEl.textContent='Jazyk: '+(LANG_CS[r.lang]||r.lang||'?'); }
@@ -220,10 +249,23 @@ async function copy(t,flag){
   if(flag){flag.textContent='Zkopírováno';setTimeout(()=>flag.textContent='',1500);}
 }
 function refreshButtons(){ const has=items.length>0;
-  document.getElementById('copyAll').disabled=!has; document.getElementById('clear').disabled=!has; }
+  document.getElementById('copyAll').disabled=!has; document.getElementById('download').disabled=!has; document.getElementById('clear').disabled=!has; }
 document.getElementById('copyAll').onclick=e=>{
   const t=items.filter(i=>i.getText).map(i=>i.getText()).filter(Boolean).join('\n\n');
   copy(t); e.target.textContent='Zkopírováno ✓'; setTimeout(()=>e.target.textContent='Kopírovat všechny překlady',1500);
+};
+function saveTxt(name,text){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+text.replace(/\n/g,'\r\n')],{type:'text/plain;charset=utf-8'}));
+  a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+document.getElementById('download').onclick=()=>{
+  const ok=items.filter(i=>i.getText);
+  if(!ok.length) return;
+  const n=new Date(), z=x=>String(x).padStart(2,'0'); const stamp=`${n.getFullYear()}-${z(n.getMonth()+1)}-${z(n.getDate())}_${z(n.getHours())}-${z(n.getMinutes())}`;
+  saveTxt(`popisky_EN_${stamp}.txt`, ok.map(i=>i.name+'\n'+i.en).join('\n\n')+'\n');
+  setTimeout(()=>saveTxt(`popisky_CZ_${stamp}.txt`, ok.map(i=>i.name+'\n'+i.getText()).join('\n\n')+'\n'),400);
 };
 document.getElementById('clear').onclick=()=>{ list.innerHTML=''; items.length=0; refreshButtons(); };
 </script>
