@@ -48,7 +48,8 @@
   <div class="toolbar">
     <span class="meta">Kredit agentury (Reuters, AP, AFP, EPA, ČTK, Getty…) se z popisku automaticky odstraní.</span>
     <span class="sp"></span>
-    <button id="download" class="primary" disabled>Stáhnout TXT (EN + CZ)</button>
+    <button id="dlEN" class="primary" disabled>Stáhnout EN (TXT)</button>
+    <button id="dlCZ" class="primary" disabled>Stáhnout CZ (TXT)</button>
     <button id="copyAll" disabled>Kopírovat všechny překlady</button>
     <button id="clear" disabled>Vyčistit</button>
   </div>
@@ -249,7 +250,7 @@ async function copy(t,flag){
   if(flag){flag.textContent='Zkopírováno';setTimeout(()=>flag.textContent='',1500);}
 }
 function refreshButtons(){ const has=items.length>0;
-  document.getElementById('copyAll').disabled=!has; document.getElementById('download').disabled=!has; document.getElementById('clear').disabled=!has; }
+  document.getElementById('copyAll').disabled=!has; document.getElementById('dlEN').disabled=!has; document.getElementById('dlCZ').disabled=!has; document.getElementById('clear').disabled=!has; }
 document.getElementById('copyAll').onclick=e=>{
   const t=items.filter(i=>i.getText).map(i=>i.getText()).filter(Boolean).join('\n\n');
   copy(t); e.target.textContent='Zkopírováno ✓'; setTimeout(()=>e.target.textContent='Kopírovat všechny překlady',1500);
@@ -260,13 +261,14 @@ function saveTxt(name,text){
   a.download=name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
-document.getElementById('download').onclick=()=>{
-  const ok=items.filter(i=>i.getText);
-  if(!ok.length) return;
-  const n=new Date(), z=x=>String(x).padStart(2,'0'); const stamp=`${n.getFullYear()}-${z(n.getMonth()+1)}-${z(n.getDate())}_${z(n.getHours())}-${z(n.getMinutes())}`;
-  saveTxt(`popisky_EN_${stamp}.txt`, ok.map(i=>i.name+'\n'+i.en).join('\n\n')+'\n');
-  setTimeout(()=>saveTxt(`popisky_CZ_${stamp}.txt`, ok.map(i=>i.name+'\n'+i.getText()).join('\n\n')+'\n'),400);
-};
+function stamp(){ const n=new Date(), z=x=>String(x).padStart(2,'0'); return `${n.getFullYear()}-${z(n.getMonth()+1)}-${z(n.getDate())}_${z(n.getHours())}-${z(n.getMinutes())}`; }
+function dl(lang){
+  const ok=items.filter(i=>i.getText); if(!ok.length) return;
+  const txt=ok.map(i=>i.name+'\n'+(lang==='EN'?i.en:i.getText())).join('\n\n')+'\n';
+  saveTxt(`popisky_${lang}_${stamp()}.txt`, txt);
+}
+document.getElementById('dlEN').onclick=()=>dl('EN');
+document.getElementById('dlCZ').onclick=()=>dl('CZ');
 document.getElementById('clear').onclick=()=>{ list.innerHTML=''; items.length=0; refreshButtons(); };
 </script>
 </body>
