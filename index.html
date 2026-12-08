@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Popisky z fotek → čeština</title>
+<style>
+  :root{--bg:#f4f3ef;--card:#fff;--ink:#1d1d1b;--mute:#6b6a65;--line:#dcdad3;--acc:#c8102e;--ok:#1f7a4d}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{padding:18px 24px;border-bottom:1px solid var(--line);background:var(--card);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+  h1{font-size:18px;margin:0;flex:1}
+  select,button{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
+  button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+  button:disabled{opacity:.4;cursor:default}
+  main{max-width:1100px;margin:0 auto;padding:20px}
+  #drop{border:2px dashed #b9b6ad;border-radius:10px;padding:34px;text-align:center;color:var(--mute);background:#fbfaf7;cursor:pointer}
+  #drop.over{border-color:var(--acc);color:var(--acc);background:#fff}
+  .toolbar{display:flex;gap:8px;margin:16px 0;flex-wrap:wrap;align-items:center}
+  .toolbar .sp{flex:1}
+  .item{display:grid;grid-template-columns:180px 1fr;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+  .item img{width:180px;height:130px;object-fit:cover;border-radius:6px;background:#eee}
+  .fname{font-size:12px;color:var(--mute);margin-top:6px;word-break:break-all}
+  .orig{font-size:13px;color:var(--mute);margin:0 0 8px;white-space:pre-wrap}
+  .meta{font-size:12px;color:var(--mute);margin-bottom:6px}
+  .meta b{color:var(--ink)}
+  textarea{width:100%;min-height:96px;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;resize:vertical}
+  .row{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}
+  .credit{font-size:13px;background:#f1f0ec;border-radius:4px;padding:2px 8px}
+  .err{color:var(--acc)}
+  .copied{color:var(--ok);font-size:13px}
+  @media (max-width:640px){.item{grid-template-columns:1fr}.item img{width:100%;height:200px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Popisky z fotek → čeština</h1>
+  <label>Překlad:
+    <select id="engine">
+      <option value="google">Google Translate</option>
+      <option value="chrome">Chrome – offline v prohlížeči</option>
+      <option value="mymemory">MyMemory</option>
+    </select>
+  </label>
+</header>
+<main>
+  <div id="drop">Přetáhni sem fotky, nebo klikni a vyber je (víc najednou)<input id="file" type="file" accept="image/*" multiple hidden></div>
+  <div class="toolbar">
+    <label><input type="checkbox" id="splitCredit" checked> Oddělit kredit (REUTERS/…, AP Photo/…, AFP, EPA) a nepřekládat ho</label>
+    <span class="sp"></span>
+    <button id="copyAll" class="primary" disabled>Kopírovat všechny překlady</button>
+    <button id="clear" disabled>Vyčistit</button>
+  </div>
+  <div id="list"></div>
+</main>
+
+<script>
+/* ---------- čtení metadat (JPEG: EXIF, IPTC, XMP; ostatní formáty: XMP) ---------- */
+const td8 = new TextDecoder('utf-8'), tdL1 = new TextDecoder('latin1');
+
+function readCaption(buf){
+  const d = new Uint8Array(buf);
+  const out = {xmp:null, xmpHeadline:null, iptc:null, iptcHeadline:null, exif:null, xpComment:null};
+  if (d[0]===0xFF && d[1]===0xD8){
+    let i=2;
+    while (i+4 < d.length && d[i]===0xFF){
+      const m=d[i+1]; if (m===0xD9||m===0xDA) break;
+      const L=(d[i+2]<<8)|d[i+3], s=i+4, e=i+2+L;
+      if (m===0xE1){
+        if (startsWith(d,s,'Exif\0\0')) parseExif(d.subarray(s+6,e),out);
+        else if (startsWith(d,s,'http://ns.adobe.com/xap/1.0/\0')) parseXmp(td8.decode(d.subarray(s+29,e)),out);
+      } else if (m===0xED && startsWith(d,s,'Photoshop 3.0\0')) parse8BIM(d.subarray(s+14,e),out);
+      i=e;
+    }
+  }
+  if (!out.xmp){ // obecné hledání XMP (PNG, WebP, TIFF, HEIC…)
+    const txt=tdL1.decode(d), a=txt.indexOf('<x:xmpmeta');
+    if (a>=0){ const b=txt.indexOf('</x:xmpmeta>',a);
+      if (b>a) parseXmp(td8.decode(d.subarray(a,b+12)),out); }
+  }
+  const text = out.xmp || out.iptc || out.exif || out.xpComment || '';
+  const src = out.xmp?'XMP':out.iptc?'IPTC':out.exif?'EXIF':out.xpComment?'EXIF XPComment':'';
+  return {text:clean(text), src, headline:clean(out.xmpHeadline||out.iptcHeadline||'')};
+}
+function startsWith(d,s,str){for(let k=0;k<str.length;k++) if(d[s+k]!==str.charCodeAt(k)) return false; return true;}
+function clean(s){return (s||'').replace(/\0+$/,'').replace(/\r\n?/g,'\n').trim();}
+
+function parse8BIM(d,out){
+  let i=0;
+  while (i+12<=d.length && startsWith(d,i,'8BIM')){
+    const id=(d[i+4]<<8)|d[i+5]; let n=d[i+6]; let p=i+7+n; if((n+1)%2) p++;
+    const size=(d[p]<<24|d[p+1]<<16|d[p+2]<<8|d[p+3])>>>0; p+=4;
+    if (id===0x0404) parseIptc(d.subarray(p,p+size),out);
+    i=p+size+(size%2);
+  }
+}
+function parseIptc(d,out){
+  let i=0, utf8=false; const recs=[];
+  while (i+5<=d.length && d[i]===0x1C){
+    const rec=d[i+1], ds=d[i+2], len=(d[i+3]<<8)|d[i+4];
+    const v=d.subarray(i+5,i+5+len);
+    if (rec===1&&ds===90 && v[0]===0x1B && v[1]===0x25 && v[2]===0x47) utf8=true;
+    recs.push([rec,ds,v]); i+=5+len;
+  }
+  const dec=v=>{ if(utf8) return td8.decode(v);
+    try{ return new TextDecoder('utf-8',{fatal:true}).decode(v);}catch(e){ return new TextDecoder('windows-1252').decode(v);} };
+  for (const [rec,ds,v] of recs){
+    if (rec===2&&ds===120) out.iptc=dec(v);
+    if (rec===2&&ds===105) out.iptcHeadline=dec(v);
+  }
+}
+function parseExif(d,out){
+  const le=d[0]===0x49; const u16=o=>le?d[o]|d[o+1]<<8:d[o]<<8|d[o+1];
+  const u32=o=>(le?(d[o]|d[o+1]<<8|d[o+2]<<16|d[o+3]<<24):(d[o]<<24|d[o+1]<<16|d[o+2]<<8|d[o+3]))>>>0;
+  const ifd=u32(4); if(ifd+2>d.length) return; const n=u16(ifd);
+  for(let k=0;k<n;k++){
+    const e=ifd+2+k*12; if(e+12>d.length) break;
+    const tag=u16(e), type=u16(e+2), cnt=u32(e+4);
+    const size=cnt*(type===2||type===1||type===7?1:2), off=size>4?u32(e+8):e+8;
+    const v=d.subarray(off,off+size);
+    if(tag===0x010E){ try{out.exif=new TextDecoder('utf-8',{fatal:true}).decode(v);}catch(_){out.exif=tdL1.decode(v);} }
+    if(tag===0x9C9C) out.xpComment=new TextDecoder('utf-16le').decode(v);
+  }
+}
+function parseXmp(xml,out){
+  try{
+    const doc=new DOMParser().parseFromString(xml,'application/xml');
+    const DC='http://purl.org/dc/elements/1.1/', PS='http://ns.adobe.com/photoshop/1.0/';
+    const desc=doc.getElementsByTagNameNS(DC,'description')[0];
+    if(desc){
+      const lis=[...desc.getElementsByTagName('rdf:li')];
+      const li=lis.find(l=>l.getAttribute('xml:lang')==='x-default')||lis[0];
+      out.xmp=(li||desc).textContent;
+    } else {
+      const el=doc.querySelector('[*|description]');
+      if(el){ for(const a of el.attributes) if(a.localName==='description'&&a.namespaceURI===DC) out.xmp=a.value; }
+    }
+    const h=doc.getElementsByTagNameNS(PS,'Headline')[0];
+    if(h) out.xmpHeadline=h.textContent;
+    else { const el=[...doc.getElementsByTagName('rdf:Description')].find(x=>x.getAttributeNS(PS,'Headline'));
+      if(el) out.xmpHeadline=el.getAttributeNS(PS,'Headline'); }
+  }catch(e){}
+}
+
+/* ---------- kredit ---------- */
+const CREDIT_RE=/\s*((?:REUTERS|Reuters)\s*\/\s*.+|\(?AP Photo\s*\/.+|(?:Photo by .+)?(?:\/\s*)?AFP(?:\s+via Getty Images)?\.?|EPA(?:-EFE)?\s*\/.+|ČTK\s*\/.+)$/;
+function splitCredit(t){
+  if(!document.getElementById('splitCredit').checked) return {body:t,credit:''};
+  const m=t.match(CREDIT_RE); if(!m||m.index<10) return {body:t,credit:''};
+  return {body:t.slice(0,m.index).trim(), credit:m[1].trim()};
+}
+
+/* ---------- překlad ---------- */
+const LANG_CS={en:'angličtina',de:'němčina',fr:'francouzština',es:'španělština',it:'italština',pl:'polština',sk:'slovenština',ru:'ruština',uk:'ukrajinština',nl:'nizozemština',pt:'portugalština',hu:'maďarština',cs:'čeština',ja:'japonština',zh:'čínština',ar:'arabština',tr:'turečtina'};
+async function translate(text){
+  const eng=document.getElementById('engine').value;
+  if(eng==='google'){
+    const u='https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=cs&dt=t&q='+encodeURIComponent(text);
+    const r=await fetch(u); if(!r.ok) throw new Error('Google '+r.status);
+    const j=await r.json(); return {text:j[0].map(x=>x[0]).join(''), lang:j[2]};
+  }
+  if(eng==='chrome'){
+    if(!('Translator' in self)||!('LanguageDetector' in self)) throw new Error('Tenhle prohlížeč offline překlad neumí (potřeba Chrome 138+).');
+    const det=await LanguageDetector.create(); const lang=(await det.detect(text))[0].detectedLanguage;
+    if(lang==='cs') return {text, lang};
+    const tr=await Translator.create({sourceLanguage:lang,targetLanguage:'cs'});
+    return {text:await tr.translate(text), lang};
+  }
+  if(eng==='mymemory'){
+    const u='https://api.mymemory.translated.net/get?langpair=autodetect|cs&q='+encodeURIComponent(text.slice(0,500));
+    const r=await fetch(u); const j=await r.json();
+    if(j.responseStatus!==200) throw new Error(j.responseDetails||'MyMemory chyba');
+    return {text:j.responseData.translatedText, lang:(j.responseData.detectedLanguage||'').slice(0,2)};
+  }
+}
+
+/* ---------- UI ---------- */
+const list=document.getElementById('list'), items=[];
+const drop=document.getElementById('drop'), fileIn=document.getElementById('file');
+drop.onclick=()=>fileIn.click();
+fileIn.onchange=()=>{handle([...fileIn.files]); fileIn.value='';};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over');};
+drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');handle([...e.dataTransfer.files]);};
+addEventListener('dragover',e=>e.preventDefault()); addEventListener('drop',e=>e.preventDefault());
+
+async function handle(files){
+  for(const f of files){ if(!f.type.startsWith('image/')&&!/\.(jpe?g|tiff?|heic|png|webp)$/i.test(f.name)) continue; await addItem(f); }
+  refreshButtons();
+}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function addItem(f){
+  const el=document.createElement('div'); el.className='item';
+  el.innerHTML=`<div><img alt=""><div class="fname">${esc(f.name)}</div></div><div class="body"><div class="meta">Čtu metadata…</div></div>`;
+  list.appendChild(el);
+  el.querySelector('img').src=URL.createObjectURL(f);
+  const it={el,cs:''}; items.push(it);
+  const body=el.querySelector('.body');
+  const cap=readCaption(await f.arrayBuffer());
+  if(!cap.text){ body.innerHTML='<div class="meta err">V metadatech jsem nenašel žádný popisek.</div>'; return; }
+  const {body:main,credit}=splitCredit(cap.text);
+  body.innerHTML=`<div class="meta">Zdroj: <b>${cap.src}</b>${cap.headline?` · Titulek: ${esc(cap.headline)}`:''} · <span class="lang">překládám…</span></div>
+    <p class="orig">${esc(cap.text)}</p>
+    <textarea placeholder="Překlad"></textarea>
+    <div class="row"><button class="copy">Kopírovat</button>${credit?`<span class="credit">${esc(credit)}</span><label><input type="checkbox" class="withCredit" checked> přidat kredit</label>`:''}<button class="again">Přeložit znovu</button><span class="copied"></span></div>`;
+  const ta=body.querySelector('textarea'), langEl=body.querySelector('.lang');
+  it.getText=()=>{ const wc=body.querySelector('.withCredit'); return ta.value.trim()+(credit&&wc&&wc.checked?' '+credit:''); };
+  const run=async()=>{
+    langEl.textContent='překládám…'; langEl.classList.remove('err');
+    try{ const r=await translate(main); ta.value=r.text; langEl.textContent='Jazyk: '+(LANG_CS[r.lang]||r.lang||'?'); }
+    catch(e){ langEl.textContent='Překlad selhal: '+e.message; langEl.classList.add('err'); ta.value=main; }
+  };
+  body.querySelector('.again').onclick=run;
+  body.querySelector('.copy').onclick=()=>copy(it.getText(),body.querySelector('.copied'));
+  await run();
+}
+async function copy(t,flag){
+  try{ await navigator.clipboard.writeText(t);}catch(e){ const x=document.createElement('textarea');x.value=t;document.body.appendChild(x);x.select();document.execCommand('copy');x.remove(); }
+  if(flag){flag.textContent='Zkopírováno';setTimeout(()=>flag.textContent='',1500);}
+}
+function refreshButtons(){ const has=items.length>0;
+  document.getElementById('copyAll').disabled=!has; document.getElementById('clear').disabled=!has; }
+document.getElementById('copyAll').onclick=e=>{
+  const t=items.filter(i=>i.getText).map(i=>i.getText()).filter(Boolean).join('\n\n');
+  copy(t); e.target.textContent='Zkopírováno ✓'; setTimeout(()=>e.target.textContent='Kopírovat všechny překlady',1500);
+};
+document.getElementById('clear').onclick=()=>{ list.innerHTML=''; items.length=0; refreshButtons(); };
+</script>
+</body>
+</html>
